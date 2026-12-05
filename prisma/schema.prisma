@@ -401,6 +401,9 @@ model Troqueles {
   id               Int      @id @default(autoincrement())
   elaboration_date DateTime @default(now())
   code             String?
+  // Sufijo opcional (A/B/C/D) para distinguir dos troqueles de un mismo
+  // producto (ej: M93A y M93B). null = sin sufijo ("Ninguno").
+  suffix           String?  @db.VarChar(1)
   description      String?
   size             Size
   createdAt        DateTime @default(now())
@@ -418,9 +421,11 @@ model Troqueles {
   products                 Product[]
   images                   Troquel_Image[]
 
-  // Unicidad (size, code) solo entre NO borrados: se aplica con un índice único
-  // parcial creado por migración (WHERE deleted_at IS NULL), para que un soft
-  // delete libere el código y se pueda reutilizar.
+  // Unicidad (size, code, suffix) solo entre NO borrados: índice único parcial
+  // creado por migración (WHERE deleted_at IS NULL) con NULLS NOT DISTINCT, para
+  // que: un soft delete libere el código; M93A y M93B convivan; pero no se
+  // repita un "M93 sin sufijo". No se declara aquí porque Prisma no expresa
+  // índices parciales ni NULLS NOT DISTINCT.
   @@map("troqueles")
 }
 
