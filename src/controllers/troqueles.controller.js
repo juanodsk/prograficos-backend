@@ -3,7 +3,6 @@ import { deleteObject } from "../config/r2.js";
 import { buildActiveWhere, normalizeIsActive } from "../utils/active.js";
 import {
   buildInsensitiveContains,
-  buildInsensitiveEquals,
   buildPaginationMeta,
   parsePagination,
   parseSort,
@@ -43,7 +42,20 @@ const validateTroquelCode = (code) => {
   return null;
 };
 
-const findTroquelBySizeAndCode = ({ code, size, excludeId = null }) =>
+// Sufijo opcional para distinguir dos troqueles de un mismo producto (M93A/M93B).
+const VALID_SUFFIXES = ["A", "B", "C", "D"];
+
+// Devuelve { value } con el sufijo normalizado (null o A-D), o { error }.
+const normalizeSuffix = (rawSuffix) => {
+  if (rawSuffix == null || rawSuffix === "") return { value: null };
+  const value = String(rawSuffix).trim().toUpperCase();
+  if (!VALID_SUFFIXES.includes(value)) {
+    return { error: "El sufijo debe ser A, B, C o D" };
+  }
+  return { value };
+};
+
+const findTroquelBySizeAndCode = ({ code, size, suffix = null, excludeId = null }) =>
   prisma.troqueles.findFirst({
     where: {
       code: {
@@ -51,11 +63,22 @@ const findTroquelBySizeAndCode = ({ code, size, excludeId = null }) =>
         mode: "insensitive",
       },
       size,
+      suffix,
       deleted_at: null,
       ...(excludeId != null ? { id: { not: excludeId } } : {}),
     },
     select: { id: true },
   });
+
+// Separa un término de código en número + sufijo opcional: "93A" -> { number: "93", suffix: "A" }.
+const splitCodeAndSuffix = (value) => {
+  const normalized = String(value || "")
+    .trim()
+    .toUpperCase();
+  const match = normalized.match(/^(\d+)([A-D])$/);
+  if (match) return { number: match[1], suffix: match[2] };
+  return { number: normalized, suffix: null };
+};
 
 const buildTroquelSearchWhere = (rawSearch) => {
   const search = rawSearch?.trim();
@@ -65,57 +88,56 @@ const buildTroquelSearchWhere = (rawSearch) => {
   }
 
   const numericSearch = Number.parseInt(search, 10);
-  const isNumericSearch = /^\d+$/.test(search);
   const matchedSizes = knownSizes.filter((size) =>
     size.toLowerCase().includes(search.toLowerCase()),
   );
   const parsedTroquelCode = parseTroquelSearchTerm(search);
 
+  // 1) Solo tamaño: "M", "XL", "Mediano"...
   if (parsedTroquelCode?.size && !parsedTroquelCode.code) {
-    return {
-      size: parsedTroquelCode.size,
-    };
+    return { size: parsedTroquelCode.size };
   }
 
-  if (
-    parsedTroquelCode?.size &&
-    parsedTroquelCode.code &&
-    /^\d+$/.test(parsedTroquelCode.code)
-  ) {
-    return {
-      AND: [
-        { size: parsedTroquelCode.size },
-        { code: buildInsensitiveEquals(parsedTroquelCode.code) },
-      ],
-    };
-  }
-
-  if (isNumericSearch) {
-    return {
-      OR: [
-        { code: buildInsensitiveEquals(search) },
-        ...(!Number.isNaN(numericSearch) ? [{ id: numericSearch }] : []),
-      ],
-    };
-  }
-
-  const or = [{ code: buildInsensitiveContains(search) }];
-
-  if (!Number.isNaN(numericSearch)) {
-    or.push({ id: numericSearch });
-  }
-
-  if (matchedSizes.length > 0) {
-    or.push({ size: { in: matchedSizes } });
-  }
-
+  // 2) Tamaño + código (con o sin sufijo): "M93", "M93A".
   if (parsedTroquelCode?.size && parsedTroquelCode.code) {
-    or.push({
+    const { number, suffix } = splitCodeAndSuffix(parsedTroquelCode.code);
+    if (/^\d+$/.test(number)) {
+      return {
+        AND: [
+          { size: parsedTroquelCode.size },
+          { code: buildInsensitiveContains(number) },
+          ...(suffix ? [{ suffix }] : []),
+        ],
+      };
+    }
+    return {
       AND: [
         { size: parsedTroquelCode.size },
         { code: buildInsensitiveContains(parsedTroquelCode.code) },
       ],
-    });
+    };
+  }
+
+  // 3) Número puro o número+sufijo: "9" (LIKE %9%), "93A".
+  const { number, suffix } = splitCodeAndSuffix(search);
+  if (/^\d+$/.test(number)) {
+    const codeAnd = [{ code: buildInsensitiveContains(number) }];
+    if (suffix) codeAnd.push({ suffix });
+    const or = [codeAnd.length > 1 ? { AND: codeAnd } : codeAnd[0]];
+    // El id solo se busca cuando el término es puramente numérico (sin sufijo).
+    if (!suffix && !Number.isNaN(numericSearch)) {
+      or.push({ id: numericSearch });
+    }
+    return { OR: or };
+  }
+
+  // 4) Texto libre: código que contenga, id si aplica, y tamaños que coincidan.
+  const or = [{ code: buildInsensitiveContains(search) }];
+  if (!Number.isNaN(numericSearch)) {
+    or.push({ id: numericSearch });
+  }
+  if (matchedSizes.length > 0) {
+    or.push({ size: { in: matchedSizes } });
   }
 
   return { OR: or };
@@ -134,6 +156,7 @@ const troquelListSelect = {
   id: true,
   elaboration_date: true,
   code: true,
+  suffix: true,
   description: true,
   size: true,
   service_line_id: true,
@@ -151,7 +174,8 @@ const troquelListSelect = {
 // ───────────── CREAR TROQUEL ─────────────
 const createTroqueles = async (req, res) => {
   try {
-    const { code, description, elaboration_date, size, is_active } = req.body;
+    const { code, suffix, description, elaboration_date, size, is_active } =
+      req.body;
     const normalizedCode = code?.trim();
     const codeError = validateTroquelCode(normalizedCode);
 
@@ -160,6 +184,12 @@ const createTroqueles = async (req, res) => {
         status: "error",
         message: codeError,
       });
+    }
+
+    const { value: normalizedSuffix, error: suffixError } =
+      normalizeSuffix(suffix);
+    if (suffixError) {
+      return res.status(400).json({ status: "error", message: suffixError });
     }
 
     if (!size || !knownSizes.includes(size)) {
@@ -186,6 +216,7 @@ const createTroqueles = async (req, res) => {
     const duplicateTroquel = await findTroquelBySizeAndCode({
       code: normalizedCode,
       size,
+      suffix: normalizedSuffix,
     });
 
     if (duplicateTroquel) {
@@ -198,6 +229,7 @@ const createTroqueles = async (req, res) => {
     const troquel = await prisma.troqueles.create({
       data: {
         code: normalizedCode,
+        suffix: normalizedSuffix,
         description: description?.trim() || null,
         elaboration_date: elaboration_date
           ? new Date(elaboration_date)
@@ -324,7 +356,8 @@ const getTroquelesById = async (req, res) => {
 const updateTroqueles = async (req, res) => {
   try {
     const troquelId = parseTroquelId(req.params.id);
-    const { code, description, elaboration_date, size, is_active } = req.body;
+    const { code, suffix, description, elaboration_date, size, is_active } =
+      req.body;
     const normalizedCode = code?.trim();
     const codeError = validateTroquelCode(normalizedCode);
 
@@ -380,9 +413,20 @@ const updateTroqueles = async (req, res) => {
       }
     }
 
+    // Sufijo: si no viene en el body, se conserva el actual.
+    let normalizedSuffix = troquelExists.suffix;
+    if (suffix !== undefined) {
+      const parsed = normalizeSuffix(suffix);
+      if (parsed.error) {
+        return res.status(400).json({ status: "error", message: parsed.error });
+      }
+      normalizedSuffix = parsed.value;
+    }
+
     const duplicateTroquel = await findTroquelBySizeAndCode({
       code: normalizedCode,
       size: normalizedSize,
+      suffix: normalizedSuffix,
       excludeId: troquelId,
     });
 
@@ -395,6 +439,7 @@ const updateTroqueles = async (req, res) => {
 
     const dataToUpdate = {
       code: normalizedCode,
+      suffix: normalizedSuffix,
       description: description?.trim() || null,
       elaboration_date: elaboration_date
         ? new Date(elaboration_date)
