@@ -13,6 +13,7 @@ import {
   updateTroqueles,
   deleteTroqueles,
   getTroquelImages,
+  getTroquelProducts,
   uploadTroquelImagesController,
   deleteTroquelImage,
 } from "../controllers/troqueles.controller.js";
@@ -32,6 +33,14 @@ router.get(
   verifyToken,
   requireAnyPermission(...TROQUELES_READ_KEYS),
   getTroquelImages,
+);
+
+// Productos asociados a un troquel (informativo; se consulta al abrir el modal).
+router.get(
+  "/:id/products",
+  verifyToken,
+  requireAnyPermission(...TROQUELES_READ_KEYS),
+  getTroquelProducts,
 );
 router.post(
   "/:id/images",

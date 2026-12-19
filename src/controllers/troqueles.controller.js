@@ -150,6 +150,9 @@ const troquelSortMap = {
   size: (direction) => [{ size: direction }],
   elaboration_date: (direction) => [{ elaboration_date: direction }],
   is_active: (direction) => [{ is_active: direction }, { id: "asc" }],
+  // Ordenar por cantidad de productos asociados (Prisma ordena por el _count de
+  // la relación). Barato para este volumen; lo paga el motor en el servidor.
+  total_products: (direction) => [{ products: { _count: direction } }, { id: "asc" }],
 };
 
 const troquelListSelect = {
@@ -167,6 +170,9 @@ const troquelListSelect = {
   _count: {
     select: {
       images: { where: { is_active: true } },
+      // Cuenta TODOS los productos asociados (activos e inactivos): basta saber
+      // que el troquel está ligado a algún producto.
+      products: true,
     },
   },
 };
@@ -294,10 +300,12 @@ const getTroqueles = async (req, res) => {
       take: meta.pageSize,
     });
 
-    // Expone total_images (conteo de imágenes activas) y oculta el _count crudo.
+    // Expone total_images (imágenes activas) y total_products (productos
+    // asociados, activos e inactivos) y oculta el _count crudo.
     const data = troqueles.map(({ _count, ...troquel }) => ({
       ...troquel,
       total_images: _count?.images ?? 0,
+      total_products: _count?.products ?? 0,
     }));
 
     res.status(200).json({
@@ -636,6 +644,44 @@ const deleteTroquelImage = async (req, res) => {
   }
 };
 
+// Productos asociados a un troquel (informativo; se consulta al abrir el modal).
+// Incluye activos e inactivos: basta saber que está ligado a algún producto.
+const getTroquelProducts = async (req, res) => {
+  try {
+    const troquelId = parseTroquelId(req.params.id);
+
+    if (Number.isNaN(troquelId)) {
+      return res
+        .status(400)
+        .json({ status: "error", message: "El id del troquel no es valido" });
+    }
+
+    const products = await prisma.product.findMany({
+      where: { troquel_id: troquelId },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        is_active: true,
+        third: { select: { id: true, name: true, company_name: true } },
+      },
+      orderBy: [{ is_active: "desc" }, { code: "asc" }, { id: "asc" }],
+    });
+
+    res.status(200).json({
+      status: "success",
+      message: "Productos asociados obtenidos exitosamente",
+      data: products,
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      status: "error",
+      message: "Error al obtener los productos asociados",
+    });
+  }
+};
+
 export {
   createTroqueles,
   getTroqueles,
@@ -643,6 +689,7 @@ export {
   updateTroqueles,
   deleteTroqueles,
   getTroquelImages,
+  getTroquelProducts,
   uploadTroquelImagesController,
   deleteTroquelImage,
 };
