@@ -29,6 +29,11 @@ const productInclude = {
       prefix: true,
     },
   },
+  // Escalones de precio unitario por cantidad, de menor a mayor cantidad.
+  prices: {
+    select: { id: true, quantity: true, unit_price: true },
+    orderBy: { quantity: "asc" },
+  },
 };
 
 const buildProductSearchWhere = (rawSearch) => {
@@ -134,12 +139,61 @@ const productSortMap = {
   is_active: (direction) => [{ is_active: direction }, { id: "asc" }],
 };
 
-// Precio de venta (COP). Opcional: "" / null / undefined => null.
-// Cualquier otro valor se convierte a número (NaN si es inválido, lo valida
-// validateProductPayload). No se usan comas de decimales (COP entero).
-const normalizeSalePrice = (value) => {
-  if (value === null || value === undefined || value === "") return null;
-  return Number(value);
+// Un producto ACTIVO necesita al menos un precio por cantidad (las remisiones lo
+// requieren). Un producto inactivo puede guardarse sin precios, para no obligar a
+// inventar uno solo por desactivar un producto antiguo.
+const PRICES_REQUIRED_MESSAGE =
+  "Agrega al menos un precio por cantidad para un producto activo";
+
+const MAX_PRICE_QUANTITY = 10_000_000;
+const MAX_UNIT_PRICE = 9_999_999_999; // límite de Decimal(12,2)
+
+// Escalones de precio: [{ quantity, unit_price }] = precio UNITARIO (COP) según la
+// cantidad pedida. Devuelve { value, error }:
+//   - value === undefined  -> el body no trae `prices` (en edición no se tocan).
+//   - value === []         -> sin escalones (en edición borra los existentes).
+// Ordena por cantidad ascendente y rechaza cantidades repetidas.
+const parseProductPrices = (rawPrices) => {
+  if (rawPrices === undefined) return { value: undefined };
+  if (!Array.isArray(rawPrices)) {
+    return { error: "Los precios por cantidad deben enviarse como una lista" };
+  }
+
+  const prices = [];
+  const seen = new Set();
+
+  for (const row of rawPrices) {
+    const quantity = Number(row?.quantity);
+    const unitPrice = Number(row?.unit_price);
+
+    if (
+      !Number.isInteger(quantity) ||
+      quantity <= 0 ||
+      quantity > MAX_PRICE_QUANTITY
+    ) {
+      return {
+        error: `La cantidad de cada margen debe ser un entero entre 1 y ${MAX_PRICE_QUANTITY.toLocaleString("es-CO")}`,
+      };
+    }
+
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0 || unitPrice > MAX_UNIT_PRICE) {
+      return {
+        error: `El precio del margen de ${quantity.toLocaleString("es-CO")} unidades debe ser un número mayor a 0`,
+      };
+    }
+
+    if (seen.has(quantity)) {
+      return {
+        error: `La cantidad ${quantity.toLocaleString("es-CO")} está repetida en los precios`,
+      };
+    }
+
+    seen.add(quantity);
+    prices.push({ quantity, unit_price: unitPrice });
+  }
+
+  prices.sort((a, b) => a.quantity - b.quantity);
+  return { value: prices };
 };
 
 // Código = prefijo del cliente + número. Se normaliza a mayúsculas alfanuméricas.
@@ -157,7 +211,8 @@ const normalizeProductPayload = (body, currentIsActive = true) => ({
   third_id: body?.third_id != null ? Number(body.third_id) : NaN,
   service_line_id:
     body?.service_line_id != null ? Number(body.service_line_id) : NaN,
-  sale_price: normalizeSalePrice(body?.sale_price),
+  // sale_price está deprecado: no se lee ni se escribe (los precios viven en
+  // product_prices). La columna queda intacta hasta su eliminación.
   is_active: normalizeIsActive(body?.is_active, currentIsActive),
 });
 
@@ -172,12 +227,6 @@ const validateProductPayload = async (payload, currentProductId = null) => {
 
   if (Number.isNaN(payload.third_id)) {
     return "Debes seleccionar un tercero";
-  }
-
-  if (payload.sale_price !== null) {
-    if (!Number.isFinite(payload.sale_price) || payload.sale_price < 0) {
-      return "El precio de venta debe ser un número válido y no negativo";
-    }
   }
 
   const [serviceLine, troquel, third] = await Promise.all([
@@ -266,8 +315,26 @@ const createProduct = async (req, res) => {
       });
     }
 
+    const { value: prices, error: pricesError } = parseProductPrices(
+      req.body?.prices,
+    );
+
+    if (pricesError) {
+      return res.status(400).json({ status: "error", message: pricesError });
+    }
+
+    if (payload.is_active && !prices?.length) {
+      return res
+        .status(400)
+        .json({ status: "error", message: PRICES_REQUIRED_MESSAGE });
+    }
+
+    // Producto y escalones se crean en una sola escritura (atómica).
     const product = await prisma.product.create({
-      data: payload,
+      data: {
+        ...payload,
+        ...(prices?.length ? { prices: { create: prices } } : {}),
+      },
       include: productInclude,
     });
 
@@ -380,10 +447,45 @@ const updateProduct = async (req, res) => {
       });
     }
 
-    const product = await prisma.product.update({
-      where: { id },
-      data: payload,
-      include: productInclude,
+    const { value: prices, error: pricesError } = parseProductPrices(
+      req.body?.prices,
+    );
+
+    if (pricesError) {
+      return res.status(400).json({ status: "error", message: pricesError });
+    }
+
+    // Cuántos escalones tendrá el producto tras guardar: los enviados, o los que
+    // ya tiene si el body no trae `prices` (en ese caso no se tocan).
+    const pricesAfterSave =
+      prices !== undefined
+        ? prices.length
+        : await prisma.productPrice.count({ where: { product_id: id } });
+
+    if (payload.is_active && pricesAfterSave === 0) {
+      return res
+        .status(400)
+        .json({ status: "error", message: PRICES_REQUIRED_MESSAGE });
+    }
+
+    // Si el body trae `prices`, se reemplazan todos los escalones; si no viene,
+    // se conservan. Todo en una transacción para no dejar el producto a medias.
+    const product = await prisma.$transaction(async (tx) => {
+      if (prices !== undefined) {
+        await tx.productPrice.deleteMany({ where: { product_id: id } });
+
+        if (prices.length > 0) {
+          await tx.productPrice.createMany({
+            data: prices.map((price) => ({ ...price, product_id: id })),
+          });
+        }
+      }
+
+      return tx.product.update({
+        where: { id },
+        data: payload,
+        include: productInclude,
+      });
     });
 
     res.status(200).json({

@@ -20,6 +20,12 @@ const orderInclude = {
     include: {
       third: true,
       troquel: true,
+      // Escalones de precio unitario por cantidad (las remisiones eligen el
+      // escalón según la cantidad pedida de la orden).
+      prices: {
+        select: { id: true, quantity: true, unit_price: true },
+        orderBy: { quantity: "asc" },
+      },
     },
   },
   measure: {
@@ -813,7 +819,30 @@ const getOrders = async (req, res) => {
     const statusGroup =
       req.query?.statusGroup === "finished" ? "finished" : "active";
     const searchFilter = buildOrderSearchFilter(req.query?.search);
-    const baseWhere = { is_active: true };
+
+    // Vigencia: el año se define por la fecha de creación de la orden (`date`).
+    // Por defecto el año actual. Solo quien tiene `orders:change-period` (o ADMIN)
+    // puede ver otros años; sin permiso se fuerza al año actual aunque manden ?year.
+    const currentYear = new Date().getFullYear();
+    const canChangePeriod =
+      req.user?.isAdmin ||
+      (req.user?.permissions || []).includes("orders:change-period");
+    const requestedYear = Number.parseInt(req.query?.year, 10);
+    const effectiveYear =
+      canChangePeriod &&
+      Number.isInteger(requestedYear) &&
+      requestedYear >= 2000 &&
+      requestedYear <= 3000
+        ? requestedYear
+        : currentYear;
+
+    const baseWhere = {
+      is_active: true,
+      date: {
+        gte: new Date(effectiveYear, 0, 1),
+        lt: new Date(effectiveYear + 1, 0, 1),
+      },
+    };
     const listWhere = buildWhere(
       baseWhere,
       buildOrderStatusFilter(statusGroup),
@@ -884,6 +913,12 @@ const getOrders = async (req, res) => {
       tabs: {
         active: activeTabCount,
         finished: finishedTabCount,
+      },
+      // Vigencia realmente aplicada (puede diferir del ?year pedido si el usuario
+      // no tiene permiso) y si este usuario puede cambiarla.
+      period: {
+        year: effectiveYear,
+        canChange: canChangePeriod,
       },
     });
   } catch (error) {

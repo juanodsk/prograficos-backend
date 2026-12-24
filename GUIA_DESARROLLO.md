@@ -338,6 +338,7 @@ npx prisma migrate deploy
 - Un `Product` relaciona directamente un `Thirds` con un `Troqueles` (+ `ServiceLine`).
 - Al crear/editar producto, tercero y troquel deben existir y estar activos.
 - **Borrado de producto: es DEFINITIVO (físico), no lógico.** Se bloquea (409) si el producto está en ≥1 orden; si no, se elimina de la BD y la relación con el troquel se libera sola (el troquel no se toca). _Inactivar_ (ocultar de futuras órdenes) es aparte, por edición (`is_active`). Es la excepción explícita a la regla general de borrado lógico (principio 5): un producto creado por error/duplicado sin historia productiva sí puede eliminarse.
+- **Precios por cantidad:** un producto tiene N escalones en `product_prices` (`product_id`, `quantity`, `unit_price` = precio **unitario**; único por `(product_id, quantity)`; `ON DELETE CASCADE`, así que borrar el producto elimina sus escalones, mientras las órdenes siguen protegiendo al producto con `RESTRICT`). Crear/editar reciben `prices` y los reemplazan de forma atómica (`$transaction`). Regla: un producto **activo** debe quedar con ≥1 escalón (si el body no trae `prices` se cuentan los que ya tiene); uno inactivo puede quedar sin precios, para no obligar a inventar un precio solo por desactivar un producto antiguo. `products.sale_price` está **deprecada** (la app no la lee ni la escribe): su valor se copió como escalón de 1000 unidades dentro de la propia migración y la columna se elimina en una migración posterior.
 - El módulo antiguo `Product_Customer` ya no forma parte del dominio actual.
 - **Un troquel pertenece a UNA línea de servicio** (`service_line_id` obligatorio, FK). Los existentes se migraron a `Offset`.
 - `size` del troquel (enum `Size`): `SMALL`, `MEDIUM`, `LARGE`, `EXTRA_LARGE`, `EXTERNAL`. Las imágenes R2 se agrupan por carpeta S/M/L/XL/E.
@@ -374,6 +375,7 @@ Directivas:
 - `product.troquel_id` debe coincidir con `troquel_id` de la orden.
 - Los procesos se normalizan a ids únicos.
 - La creación de cabecera y detalles debe ser atómica. El flujo actual hace una escritura anidada; un refactor debe preservar esa atomicidad.
+- **Vigencia del listado:** `getOrders` filtra por el año de `date` (creación), por defecto el año actual, **dentro de `baseWhere`**, de modo que lista, contadores de tabs y resumen siempre cuadran entre sí (cualquier conteo nuevo del listado debe partir de `baseWhere`). Otro año solo con `orders:change-period` (o ADMIN); sin permiso se fuerza el año actual aunque llegue `?year`, porque el candado vive en el servidor, no en la UI. La respuesta expone `period { year, canChange }`. `/order/board` y `/order/audit` no se filtran por vigencia.
 - Una orden con cualquier detalle iniciado o terminado no se edita.
 - El endpoint manual de finalización no debería permitir inconsistencias con detalles pendientes; cualquier ajuste debe definir la regla y probarla.
 

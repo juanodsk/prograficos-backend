@@ -36,6 +36,11 @@ const thirdDetailInclude = {
           is_active: true,
         },
       },
+      // Escalones de precio unitario por cantidad (menor a mayor).
+      prices: {
+        select: { id: true, quantity: true, unit_price: true },
+        orderBy: { quantity: "asc" },
+      },
     },
     orderBy: [{ is_active: "desc" }, { name: "asc" }, { id: "asc" }],
   },
