@@ -265,7 +265,11 @@ Body:
   "third_id": 2,
   "service_line_id": 1,
   "code": "EMP1",
-  "sale_price": 15000,
+  "prices": [
+    { "quantity": 500, "unit_price": 900 },
+    { "quantity": 1000, "unit_price": 700 },
+    { "quantity": 2000, "unit_price": 600 }
+  ],
   "is_active": true
 }
 ```
@@ -275,7 +279,9 @@ Notas:
 - `Product` relaciona directamente `Thirds` (cliente) con `Troqueles`.
 - `troquel_id`, `third_id` y `service_line_id` son **obligatorios** y deben referenciar registros activos.
 - El **tercero debe pertenecer a la línea** indicada (se valida en backend).
-- `code` opcional = prefijo del cliente + número entero (único por cliente). `name` y `sale_price` opcionales.
+- `code` opcional = prefijo del cliente + número entero (único por cliente). `name` opcional.
+- **Precios por cantidad (`prices`)**: lista de escalones `{ quantity, unit_price }` con el precio **unitario** (COP) según la cantidad pedida (tabla `product_prices`). `quantity` entero > 0 sin repetir; `unit_price` > 0. **Un producto activo debe tener al menos un escalón** (lo necesitan las remisiones): crear o editar un producto activo sin precios responde **400**. Un producto **inactivo** puede guardarse sin precios. En **PUT**: si `prices` viene, **reemplaza** todos los escalones (atómico; `[]` los borra); si no viene, se conservan. Todas las respuestas de producto devuelven `prices` ordenados por cantidad, y el detalle de **órdenes** y de **terceros** los incluye en cada producto. Al eliminar un producto sus escalones se eliminan en cascada.
+- **`sale_price` está deprecado**: ya no se lee ni se escribe (la migración copió cada valor existente como escalón de 1000 unidades). La columna se elimina en una migración posterior.
 - El listado admite filtro por línea (`?service_line_id=`) y orden por `service_line`.
 - **Borrado definitivo (`DELETE`):** no es lógico. Se bloquea con **409** si el producto está asociado a **≥1 orden** (dato histórico). Si no, se elimina de la BD; la relación con el troquel se libera sola y el troquel físico queda intacto. _Inactivar_ un producto (ocultarlo de futuras órdenes) es otra cosa y se hace por edición (`is_active=false`), independientemente de órdenes o troquel.
 
@@ -372,6 +378,7 @@ Notas:
 - `calculation_mode`: `TOTAL_REQUIRED` o `SHEETS_REQUIRED`.
 - `product.troquel_id` debe coincidir con `troquel_id`. `processes` lleva ≥1 proceso.
 - Solo se puede editar si ningún proceso fue iniciado.
+- **Vigencia (año) del listado — `GET /order/`:** el listado, sus contadores (tabs y resumen) y la paginación se limitan al **año de la fecha de creación** de la orden (`date`). Query `?year=2026`; por defecto el **año actual**, así el 1 de enero los tabs "en proceso" y "terminadas" muestran solo el año nuevo. Solo quien tiene `orders:change-period` (o ADMIN) puede pedir otro año: sin el permiso `year` se **ignora** y se usa el año actual (también por URL directa). La respuesta incluye `period: { year, canChange }` (año realmente aplicado y si el usuario puede cambiarlo). No aplica a `/order/board` (monitor de planta) ni a `/order/audit`.
 
 ## Order Processes (avance en planta)
 
@@ -432,7 +439,7 @@ Permisos (claims) por módulo — fuente: `src/constants/permissions.js`:
 - Productos: `products:view/create/update/delete`
 - Troqueles: `troqueles:view/create/update/delete/download`
 - Catálogos (medidas, formatos, papel, procesos, maquinaria, **líneas de servicio**): `catalogs:view`, `catalogs:manage`
-- Órdenes: `orders:view/create/update/delete/operate/finish/duplicate/print/print-massive/edit_processes`, `monitor:view`, `audit:view`
+- Órdenes: `orders:view/create/update/delete/operate/finish/duplicate/print/print-massive/edit_processes/change-period`, `monitor:view`, `audit:view` (`orders:change-period` = ver otros años en el listado; viene asignado a SUPERVISOR por defecto, OPERATOR queda fijo en el año actual. Como todo permiso nuevo, en prod se **asigna a mano** a los roles que ya tenían permisos)
 - Cotizaciones: `quotations:view/create/update/delete/print`
 
 Matriz por defecto: **ADMIN** todo (bypass); **SUPERVISOR** gestión operativa y de catálogos completa; **OPERATOR** lectura de catálogos/terceros/productos/troqueles + `orders:view/create/update/operate` + `monitor:view`; **CUSTOMER** sin permisos (reservado).
