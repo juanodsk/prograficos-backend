@@ -20,6 +20,12 @@ const orderInclude = {
     include: {
       third: true,
       troquel: true,
+      // Escalones de precio unitario por cantidad (las remisiones eligen el
+      // escalón según la cantidad pedida de la orden).
+      prices: {
+        select: { id: true, quantity: true, unit_price: true },
+        orderBy: { quantity: "asc" },
+      },
     },
   },
   measure: {

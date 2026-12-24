@@ -379,6 +379,9 @@ model Product {
   troquel_id      Int
   third_id        Int
   service_line_id Int
+  // DEPRECADO: reemplazado por la tabla de escalones product_prices (precio
+  // unitario por cantidad). La app ya no lo lee; se elimina en una migración
+  // posterior, cuando se confirme en producción que todo cuadra.
   sale_price      Decimal? @db.Decimal(12, 2)
 
   is_active Boolean @default(true)
@@ -388,9 +391,27 @@ model Product {
   service_line ServiceLine @relation(fields: [service_line_id], references: [id])
 
   header_production_orders Header_Production_Order[]
+  prices                   ProductPrice[]
 
   @@unique([third_id, code])
   @@map("products")
+}
+
+// Escalones de precio de un producto: precio UNITARIO según la cantidad pedida
+// (ej: 500 -> $900, 1000 -> $700, 2000 -> $600). Un producto no repite cantidad.
+// Si se elimina el producto, sus escalones se eliminan con él.
+model ProductPrice {
+  id         Int      @id @default(autoincrement())
+  product_id Int
+  quantity   Int
+  unit_price Decimal  @db.Decimal(12, 2)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  product Product @relation(fields: [product_id], references: [id], onDelete: Cascade)
+
+  @@unique([product_id, quantity])
+  @@map("product_prices")
 }
 
 //////////////////////////////////////////////////////
